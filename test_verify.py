@@ -35,6 +35,11 @@ class Fake:
             for x in self.msgs[m.group(1)]:
                 if x["id"] == m.group(2): x["content"] = body["content"]
             return None
+        m = re.fullmatch(r"/channels/(\d+)/pins/(\d+)", path)
+        if m and method == "PUT":
+            for x in self.msgs[m.group(1)]:
+                if x["id"] == m.group(2): x["pinned"] = True
+            return None
         m = re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions/([^/]+)/@me", path)
         if m: return None
         m = re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions/([^/?]+)\?limit=50", path)
@@ -67,6 +72,18 @@ class T(unittest.TestCase):
     def run_v(self):
         self.v = v.Verifier(self.d, "1", MEMBERS); self.v.run()
     def say(self, uid, text): return self.d.post(self.d.chan[v.VERIFY_CH], uid, text)
+
+    def test_welcome_restored_once(self):
+        ch = self.d.chan[v.VERIFY_CH]
+        self.run_v()
+        w = [m for m in self.d.msgs[ch] if m["content"] == v.WELCOME]
+        self.assertEqual(len(w), 1); self.assertTrue(w[0].get("pinned"))
+        self.run_v()  # второ пускане не прави дубликат
+        self.assertEqual(len([m for m in self.d.msgs[ch] if m["content"] == v.WELCOME]), 1)
+        self.d.msgs[ch] = [m for m in self.d.msgs[ch] if m["content"] != v.WELCOME]  # изтрито от човек
+        self.run_v()
+        w = [m for m in self.d.msgs[ch] if m["content"] == v.WELCOME]
+        self.assertEqual(len(w), 1); self.assertTrue(w[0].get("pinned"))
 
     def test_plain_member_gets_roles_and_message_deleted(self):
         self.say("20", "maria  PETROVA")

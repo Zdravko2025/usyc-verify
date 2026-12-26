@@ -319,6 +319,12 @@ class Verifier:
                     pass
 
     def run(self):
+        try:
+            done = ensure_welcome(self.api, self.chan[VERIFY_CH], self.bot)
+            if done:
+                self.log("ℹ️ Приветствието в #%s беше %s наново." % (VERIFY_CH, done))
+        except DiscordError as err:
+            self.log("⚠️ Приветствието не може да се възстанови: %s" % clean(str(err), 200))
         queue = [m for m in history(self.api, self.chan[VERIFY_CH], 100)
                  if m["author"]["id"] != self.bot and not m["author"].get("bot")]
         for msg in sorted(queue, key=lambda m: int(m["id"])):
@@ -360,6 +366,19 @@ WELCOME = (
     "• Не те намираме в списъка? Пиши на някой модератор или в #въпроси-и-помощ.\n\n"
     "_Ботът не пази нищо друго, освен връзката между името и твоя Discord профил._"
 )
+
+
+def ensure_welcome(api, channel, me):
+    """Гарантира, че приветствието е публикувано от бота и закачено."""
+    mine = [m for m in history(api, channel, 300) if m["author"]["id"] == me and m["content"] == WELCOME]
+    if mine:
+        if not any(m.get("pinned") for m in mine):
+            api("PUT", "/channels/%s/pins/%s" % (channel, mine[0]["id"]))
+            return "закачено"
+        return None
+    msg = api("POST", "/channels/%s/messages" % channel, {"content": WELCOME, "allowed_mentions": {"parse": []}})
+    api("PUT", "/channels/%s/pins/%s" % (channel, msg["id"]))
+    return "публикувано"
 
 
 def overwrites(rules, roles):
@@ -421,10 +440,9 @@ def setup(api, guild):
     api("PATCH", "/channels/%s" % vid, {"parent_id": None, "position": 0})
     # закачено приветствено съобщение
     me = api("GET", "/users/@me")["id"]
-    if not any(m["author"]["id"] == me and m.get("pinned") for m in history(api, vid, 100)):
-        msg = api("POST", "/channels/%s/messages" % vid, {"content": WELCOME, "allowed_mentions": {"parse": []}})
-        api("PUT", "/channels/%s/pins/%s" % (vid, msg["id"]))
-        print("закачено приветствено съобщение")
+    done = ensure_welcome(api, vid, me)
+    if done:
+        print("приветствено съобщение:", done)
     admin = category("Управление")
     ensure(APPROVE_CH, TEXT, only(NATIONAL, MOD), admin)
     ensure(LOG_CH, TEXT, only(NATIONAL, MOD), admin)
