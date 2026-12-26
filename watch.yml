@@ -1,0 +1,42 @@
+name: verify-members
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: verify
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 58
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Дава роли по име (проверка на всеки ~30 секунди в продължение на 50 минути)
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          MEMBERS_JSON: ${{ secrets.MEMBERS_JSON }}
+        run: |
+          end=$((SECONDS + 3000))
+          fails=0
+          while [ $SECONDS -lt $end ]; do
+            if python3 verify.py verify; then fails=0; else fails=$((fails + 1)); fi
+            if [ $fails -ge 5 ]; then echo "Твърде много грешки подред, спирам."; exit 1; fi
+            sleep 30
+          done
+      - name: Пуска следващото изпълнение
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run watch.yml --repo "$GITHUB_REPOSITORY"
+      - name: Пази графика активен (публични хранилища го спират след 60 дни без активност)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow enable watch.yml --repo "$GITHUB_REPOSITORY" || true
