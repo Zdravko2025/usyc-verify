@@ -183,7 +183,7 @@ class Verifier:
         self.bot = api("GET", "/users/@me")["id"]
         self.owner = api("GET", "/guilds/%s" % guild)["owner_id"]
         self.claims = {}
-        for msg in history(api, self.chan[LOG_CH]):
+        for msg in history(api, self.chan[LOG_CH], 5000):
             if msg["author"]["id"] == self.bot and msg["content"].startswith("claim|"):
                 _, key, uid, _ = (msg["content"].split("|", 3) + [""])[:4]
                 self.claims[key] = uid
@@ -214,10 +214,16 @@ class Verifier:
         if key_info is None:
             if re.search(r"[а-яА-Я]", text):
                 reply = "Моля, напиши името си на латиница (например: Ivan Petrov)."
+            elif reason.startswith("близо"):
+                reply = ("Името ти прилича на име от списъка, но не съвпада напълно. "
+                         "Провери изписването (име и фамилия на латиница) и го напиши отново.")
+                self.log("❓ Близко име от <@%s>: `%s` (%s)" % (uid, clean(text), reason))
             else:
-                reply = ("Не намерих това име в списъка. Провери изписването (име и фамилия на латиница). "
-                         "Ако си член, но пак не се получава, пиши на модератор.")
-                self.log("❓ Непознато име от <@%s>: `%s` (%s)" % (uid, clean(text), reason))
+                done = self.assign(uid, [MEMBER])
+                reply = ("✅ Добре дошъл/дошла! Не намерих името ти в списъка с членове, затова получаваш ролята: %s. "
+                         "Ако си член на USYC и искаш роли за клон и отдел, пиши на модератор."
+                         % ", ".join(done))
+                self.log("❓ Непознато име от <@%s>: `%s` (%s) → дадена само ролята Участник." % (uid, clean(text), reason))
         else:
             person = key_info
             key = name_key(tokens(person["name"]))
@@ -318,6 +324,20 @@ class Verifier:
                 except DiscordError:
                     pass
 
+    def loop(self, seconds, interval=20):
+        """Работи в продължение на `seconds`, като проверява на всеки `interval` секунди."""
+        deadline, fails = time.time() + seconds, 0
+        while time.time() < deadline:
+            try:
+                self.run()
+                fails = 0
+            except DiscordError as err:
+                fails += 1
+                print("Грешка:", err)
+                if fails >= 4:
+                    raise
+            time.sleep(interval)
+
     def run(self):
         try:
             done = ensure_welcome(self.api, self.chan[VERIFY_CH], self.bot)
@@ -349,6 +369,7 @@ class Verifier:
 
 # ---------------------------------------------------------------- setup
 
+WELCOME_MARK = "👋 **Добре дошъл/дошла в USYC Общност!**"
 WELCOME = (
     "👋 **Добре дошъл/дошла в USYC Общност!**\n\n"
     "Този канал служи, за да получиш достъп до сървъра.\n\n"
@@ -363,19 +384,26 @@ WELCOME = (
     "• Съобщението ти се изтрива автоматично, за да не се вижда името ти от останалите.\n"
     "• Едно име може да се свърже само с един профил.\n"
     "• Ролите „Национален борд“ и „Борд на клон“ се потвърждават ръчно от модератор.\n"
-    "• Не те намираме в списъка? Пиши на някой модератор или в #въпроси-и-помощ.\n\n"
+    "• Името ти го няма в списъка? Пак получаваш достъп като Участник, но без роля за клон и отдел. "
+    "Ако си член на USYC, пиши на модератор.\n\n"
     "_Ботът не пази нищо друго, освен връзката между името и твоя Discord профил._"
 )
 
 
 def ensure_welcome(api, channel, me):
-    """Гарантира, че приветствието е публикувано от бота и закачено."""
-    mine = [m for m in history(api, channel, 300) if m["author"]["id"] == me and m["content"] == WELCOME]
+    """Гарантира, че приветствието е публикувано от бота, актуално и закачено."""
+    mine = [m for m in history(api, channel, 300)
+            if m["author"]["id"] == me and m["content"].startswith(WELCOME_MARK)]
     if mine:
-        if not any(m.get("pinned") for m in mine):
-            api("PUT", "/channels/%s/pins/%s" % (channel, mine[0]["id"]))
-            return "закачено"
-        return None
+        first, changed = mine[0], None
+        if first["content"] != WELCOME:
+            api("PATCH", "/channels/%s/messages/%s" % (channel, first["id"]),
+                {"content": WELCOME, "allowed_mentions": {"parse": []}})
+            changed = "обновено"
+        if not first.get("pinned"):
+            api("PUT", "/channels/%s/pins/%s" % (channel, first["id"]))
+            changed = changed or "закачено"
+        return changed
     msg = api("POST", "/channels/%s/messages" % channel, {"content": WELCOME, "allowed_mentions": {"parse": []}})
     api("PUT", "/channels/%s/pins/%s" % (channel, msg["id"]))
     return "публикувано"
@@ -446,9 +474,36 @@ def setup(api, guild):
     done = ensure_welcome(api, vid, me)
     if done:
         print("приветствено съобщение:", done)
+    hide_from_newcomers(api, guild, roles)
     admin = category("Управление")
     ensure(APPROVE_CH, TEXT, only(NATIONAL, MOD), admin)
     ensure(LOG_CH, TEXT, only(NATIONAL, MOD), admin)
+
+
+HIDDEN_CATEGORIES = ("Начало", "Събития", "Новини", "AI ментор")
+
+
+def retune(api, ch, target, add_allow=0, add_deny=0, rm_allow=0, rm_deny=0):
+    """Променя само избрани битове в правата на роля за канал."""
+    cur = next((o for o in ch.get("permission_overwrites", []) if o["id"] == target and o["type"] == 0), None)
+    allow, deny = (int(cur["allow"]), int(cur["deny"])) if cur else (0, 0)
+    allow = (allow | add_allow) & ~rm_allow
+    deny = (deny | add_deny) & ~rm_deny
+    api("PUT", "/channels/%s/permissions/%s" % (ch["id"], target),
+        {"type": 0, "allow": str(allow), "deny": str(deny)})
+
+
+def hide_from_newcomers(api, guild, roles):
+    """Хората без роля виждат само #верификация: другите категории се виждат от Участник и по-горните роли."""
+    chans = api("GET", "/guilds/%s/channels" % guild)
+    cats = [c for c in chans if c["type"] == CATEGORY and any(p in c["name"] for p in HIDDEN_CATEGORIES)]
+    for cat in cats:
+        for ch in [cat] + [c for c in chans if c.get("parent_id") == cat["id"]]:
+            retune(api, ch, guild, add_deny=VIEW, rm_allow=VIEW)
+            for name in (MEMBER, MOD, NATIONAL, BRANCH_BOARD):
+                if name in roles:
+                    retune(api, ch, roles[name], add_allow=VIEW, rm_deny=VIEW)
+        print("скрита за нови:", cat["name"])
 
 
 def merge(*sets):
@@ -477,7 +532,7 @@ def main():
             setup(api, guild)
         elif mode == "verify":
             members = json.loads(os.environ["MEMBERS_JSON"])
-            Verifier(api, guild, members).run()
+            Verifier(api, guild, members).loop(int(os.environ.get("VERIFY_SECONDS", "3000")))
         else:
             sys.exit("Режим: setup | verify")
     except DiscordError as err:

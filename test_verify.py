@@ -158,6 +158,20 @@ class T(unittest.TestCase):
         log = " ".join(m["content"] for m in self.d.msgs[self.d.chan[v.LOG_CH]])
         self.assertIn("близо:maria petrova", log)
 
+    def test_unknown_latin_name_gets_member_role_only(self):
+        self.say("20", "Totally Unknown"); self.run_v()
+        self.assertEqual(self.d.names("20"), [v.MEMBER])
+        log = " ".join(m["content"] for m in self.d.msgs[self.d.chan[v.LOG_CH]])
+        self.assertIn("Непознато име", log)
+        self.assertNotIn("claim|", log)
+
+    def test_welcome_is_updated_in_place(self):
+        ch = self.d.chan[v.VERIFY_CH]
+        old = self.d.post(ch, "1", v.WELCOME_MARK + "\nстар текст", bot=True); old["pinned"] = True
+        self.run_v()
+        w = [m for m in self.d.msgs[ch] if m["content"].startswith(v.WELCOME_MARK)]
+        self.assertEqual(len(w), 1); self.assertEqual(w[0]["content"], v.WELCOME)
+
     def test_no_mentions_injection_in_log(self):
         self.say("20", "@everyone <@&123> Zzz Qqq"); self.run_v()
         log = [m["content"] for m in self.d.msgs[self.d.chan[v.LOG_CH]]][0]

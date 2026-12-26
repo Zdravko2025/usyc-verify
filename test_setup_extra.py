@@ -5,7 +5,10 @@ class Fake:
     def __init__(self):
         self.n = itertools.count(500)
         self.roles = [{"id": str(next(self.n)), "name": n} for n in [v.MEMBER, v.NATIONAL, v.MOD, v.BRANCH_BOARD, "Клон София", "Отдел Маркетинг и PR"]]
-        self.chans = [{"id": str(next(self.n)), "name": n, "type": 4} for n in ["📌 Начало", "🧩 Отдели", "🔒 Управление", "🏙️ Клон София"]]
+        self.chans = [{"id": str(next(self.n)), "name": n, "type": 4} for n in ["📌 Начало", "🧩 Отдели", "🔒 Управление", "🏙️ Клон София", "📅 Събития", "📰 Новини", "🤖 AI ментор"]]
+        news = next(c for c in self.chans if "Новини" in c["name"])
+        self.chans.append({"id": "9001", "name": "политика", "type": 0, "parent_id": news["id"],
+                           "permission_overwrites": [{"id": "1", "type": 0, "allow": str(v.VIEW | v.SEND), "deny": "0"}]})
         self.log = []
         self.msgs = []
     def __call__(self, method, path, body=None):
@@ -20,7 +23,13 @@ class Fake:
         if method == "PATCH" and path.startswith("/channels/"):
             c = next(c for c in self.chans if c["id"] == path.split("/")[2])
             c.update(body); return c
-        if method == "PUT" and "/permissions/" in path: return None
+        if method == "PUT" and "/permissions/" in path:
+            cid, target = path.split("/")[2], path.split("/")[4]
+            c = next(c for c in self.chans if c["id"] == cid)
+            ows = [o for o in c.setdefault("permission_overwrites", []) if o["id"] != target]
+            ows.append({"id": target, "type": body["type"], "allow": body["allow"], "deny": body["deny"]})
+            c["permission_overwrites"] = ows
+            return None
         if path == "/users/@me": return {"id": "bot1"}
         if path.startswith("/channels/") and "/messages?" in path and method == "GET":
             return [m for m in self.msgs if m["cid"] == path.split("/")[2]]
@@ -51,4 +60,22 @@ class T(unittest.TestCase):
         # одобренията са скрити за всички
         ap = next(c for c in d.chans if c["name"] == "одобрения")
         self.assertEqual(int(next(o for o in ap["ow"] if o["id"] == "1")["deny"]) & v.VIEW, v.VIEW)
+
+    def test_hides_categories_from_newcomers(self):
+        d = Fake(); v.setup(d, "1")
+        def ow(c, target):
+            return next((o for o in c.get("permission_overwrites", []) if o["id"] == target), None)
+        for name in ["📅 Събития", "📰 Новини", "🤖 AI ментор", "политика"]:
+            c = next(c for c in d.chans if c["name"] == name)
+            e = ow(c, "1")
+            self.assertEqual(int(e["deny"]) & v.VIEW, v.VIEW, name)
+            self.assertEqual(int(e["allow"]) & v.VIEW, 0, name)
+        pol = next(c for c in d.chans if c["name"] == "политика")
+        self.assertEqual(int(ow(pol, "1")["allow"]) & v.SEND, v.SEND)          # другите битове се запазват
+        member = next(r["id"] for r in d.roles if r["name"] == v.MEMBER)
+        self.assertEqual(int(ow(pol, member)["allow"]) & v.VIEW, v.VIEW)
+        ver = next(c for c in d.chans if c["name"] == "верификация")
+        self.assertEqual(int(ow(ver, "1")["allow"]) & v.VIEW, v.VIEW)           # верификацията остава видима
+        self.assertIsNone(ver["parent_id"])
+
 if __name__ == "__main__": unittest.main()
