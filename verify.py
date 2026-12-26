@@ -306,8 +306,8 @@ class Verifier:
             self.log("%s: <@%s> (%s)" % ("Роля дадена" if verdict == "ok" else "Отказ", uid, ", ".join(roles)))
 
     def cleanup(self):
-        """Маха стари отговори на бота от #верификация."""
-        limit = datetime.now(timezone.utc) - timedelta(hours=24)
+        """Маха отговорите на бота след 3 минути, за да остане приветствието последно в канала."""
+        limit = datetime.now(timezone.utc) - timedelta(minutes=3)
         for msg in history(self.api, self.chan[VERIFY_CH], 100):
             if msg["author"]["id"] != self.bot or msg.get("pinned"):
                 continue

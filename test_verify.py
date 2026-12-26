@@ -73,6 +73,15 @@ class T(unittest.TestCase):
         self.v = v.Verifier(self.d, "1", MEMBERS); self.v.run()
     def say(self, uid, text): return self.d.post(self.d.chan[v.VERIFY_CH], uid, text)
 
+    def test_old_replies_cleaned_but_welcome_kept(self):
+        ch = self.d.chan[v.VERIFY_CH]
+        self.run_v()
+        old = self.d.post(ch, "1", "<@20> ✅ Добре дошъл", bot=True)   # от 2026-12-26 10:00, т.е. отдавна
+        self.run_v()
+        ids = [m["id"] for m in self.d.msgs[ch]]
+        self.assertNotIn(old["id"], ids)
+        self.assertTrue(any(m["content"] == v.WELCOME for m in self.d.msgs[ch]))
+
     def test_welcome_restored_once(self):
         ch = self.d.chan[v.VERIFY_CH]
         self.run_v()
