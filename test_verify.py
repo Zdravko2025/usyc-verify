@@ -1,4 +1,5 @@
 import json, re, unittest, itertools
+from datetime import datetime, timedelta, timezone
 import verify as v
 
 class Fake:
@@ -14,13 +15,19 @@ class Fake:
         self.reactions = {}   # (msg_id, emoji) -> [users]
         self.calls = []
         self.bot, self.owner = "1", "9"
+        self.guild_members = []
+        self.dm_fail = set()
     def post(self, ch, author, content, bot=False):
         m = {"id": str(next(self.ids)), "content": content, "author": {"id": author, "bot": bot},
              "timestamp": "2026-12-26T10:00:00.000000+00:00"}
-        self.msgs[ch].insert(0, m); return m
+        self.msgs.setdefault(ch, []).insert(0, m); return m
     def __call__(self, method, path, body=None):
         self.calls.append((method, path))
         if path == "/users/@me": return {"id": self.bot}
+        if path.startswith("/guilds/") and "/members?limit=1000" in path: return list(self.guild_members)
+        if path == "/users/@me/channels" and method == "POST":
+            if body["recipient_id"] in self.dm_fail: raise v.DiscordError("403 DM closed")
+            return {"id": "5000" + body["recipient_id"]}
         if re.fullmatch(r"/guilds/\d+", path): return {"owner_id": self.owner}
         if path.endswith("/roles") and method == "GET": return [{"id": i, "name": n} for n, i in self.roles.items()]
         if path.endswith("/channels") and method == "GET": return [{"id": i, "name": n} for n, i in self.chan.items()]
@@ -81,6 +88,58 @@ class T(unittest.TestCase):
         ids = [m["id"] for m in self.d.msgs[ch]]
         self.assertNotIn(old["id"], ids)
         self.assertTrue(any(m["content"] == v.WELCOME for m in self.d.msgs[ch]))
+
+    def member(self, uid, hours_ago, roles=(), bot=False):
+        joined = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+        self.d.guild_members.append({"user": {"id": uid, "bot": bot}, "roles": list(roles),
+                                     "joined_at": joined.isoformat()})
+
+    def dms(self, uid):
+        return self.d.msgs.get("5000" + uid, [])
+
+    def test_reminders_schedule(self):
+        mem = self.d.roles[v.MEMBER]
+        self.member("100", 2)                      # още без роля, 2 ч -> 1-во напомняне
+        self.member("101", 0.2)                    # твърде скоро
+        self.member("102", 5, roles=[mem])         # вече е Участник
+        self.member("103", 5, bot=True)            # бот
+        self.member("9", 500)                      # собственик
+        self.run_v()
+        self.assertEqual(len(self.dms("100")), 1)
+        self.assertIn("#верификация", self.dms("100")[0]["content"])
+        for uid in ("101", "102", "103", "9"):
+            self.assertEqual(self.dms(uid), [], uid)
+        log = [m["content"] for m in self.d.msgs[self.d.chan[v.LOG_CH]]]
+        self.assertIn("remind|100|1", log)
+        # ново пускане след пренос на часовника: още не е време за 2-рото
+        self.v.next_remind = 0; self.v.run()
+        self.assertEqual(len(self.dms("100")), 1)
+
+    def test_second_reminder_and_stop(self):
+        self.member("100", 80)                     # 3+ дни
+        ch = self.d.chan[v.LOG_CH]
+        old = self.d.post(ch, "1", "remind|100|1", bot=True)
+        old["timestamp"] = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
+        self.run_v()
+        self.assertEqual(len(self.dms("100")), 1)
+        self.assertIn("remind|100|2", [m["content"] for m in self.d.msgs[ch]])
+        # 12 ч не са минали -> няма трето веднага
+        self.v.next_remind = 0; self.v.run()
+        self.assertEqual(len(self.dms("100")), 1)
+        # след 3 пратени няма повече
+        self.v.reminded["100"] = (3, datetime.now(timezone.utc) - timedelta(days=30))
+        self.v.next_remind = 0; self.v.run()
+        self.assertEqual(len(self.dms("100")), 1)
+
+    def test_reminder_batch_limit_and_closed_dms(self):
+        for i in range(8): self.member(str(200 + i), 3)
+        self.d.dm_fail.add("200")                  # затворени лични съобщения
+        self.run_v()
+        sent = sum(len(self.dms(str(200 + i))) for i in range(8))
+        log = [m["content"] for m in self.d.msgs[self.d.chan[v.LOG_CH]]]
+        self.assertEqual(sent, v.REMIND_BATCH - 1)                  # 5 опита, 1 неуспешен
+        self.assertIn("remind|200|1", log)                          # не се опитва пак
+        self.assertEqual(len([c for c in log if c.startswith("remind|")]), v.REMIND_BATCH)
 
     def test_welcome_restored_once(self):
         ch = self.d.chan[v.VERIFY_CH]

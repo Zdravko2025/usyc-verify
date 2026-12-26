@@ -41,6 +41,10 @@ CHAPTER_NAME = {"sofia": "София", "plovdiv": "Пловдив", "varna": "В
                 "veliko_tarnovo": "Велико Търново", "blagoevgrad": "Благоевград",
                 "stara_zagora": "Стара Загора"}
 NEW_ROLES = ["Клон Стара Загора", "Отдел Вътрешни събития", "Отдел Съветници"]
+REMIND_AFTER = [timedelta(hours=1), timedelta(days=2), timedelta(days=7)]   # кога е 1-вото, 2-рото и 3-тото напомняне
+REMIND_GAP = timedelta(hours=12)       # най-малко толкова между две напомняния до един човек
+REMIND_EVERY = 600                     # проверка за напомняния на всеки 10 минути
+REMIND_BATCH = 5                       # най-много толкова лични съобщения на проверка
 OK, NO = "%E2%9C%85", "%E2%9D%8C"          # ✅ ❌ във URL вид
 VERIFY_CH, APPROVE_CH, LOG_CH = "верификация", "одобрения", "верификация-лог"
 
@@ -159,6 +163,10 @@ def history(api, channel, limit=300):
     return out
 
 
+def parse_time(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
 def say(api, channel, text, users=(), roles=()):
     return api("POST", "/channels/%s/messages" % channel, {
         "content": text[:1900],
@@ -183,11 +191,22 @@ class Verifier:
         self.bot = api("GET", "/users/@me")["id"]
         self.owner = api("GET", "/guilds/%s" % guild)["owner_id"]
         self.claims = {}
+        self.reminded = {}      # uid -> (колко напомняния са пратени, кога е последното)
         for msg in history(api, self.chan[LOG_CH], 5000):
-            if msg["author"]["id"] == self.bot and msg["content"].startswith("claim|"):
+            if msg["author"]["id"] != self.bot:
+                continue
+            if msg["content"].startswith("claim|"):
                 _, key, uid, _ = (msg["content"].split("|", 3) + [""])[:4]
                 self.claims[key] = uid
+            elif msg["content"].startswith("remind|"):
+                parts = msg["content"].split("|")
+                if len(parts) == 3 and parts[2].isdigit():
+                    when = parse_time(msg["timestamp"])
+                    old = self.reminded.get(parts[1])
+                    if not old or int(parts[2]) > old[0]:
+                        self.reminded[parts[1]] = (int(parts[2]), when)
         self.warned = set()
+        self.next_remind = 0
 
     def log(self, text, ping=False):
         roles = [self.roles[NATIONAL]] if ping and NATIONAL in self.roles else []
@@ -324,6 +343,70 @@ class Verifier:
                 except DiscordError:
                     pass
 
+    # --- напомняния по лични съобщения за хората без роля
+    def members(self):
+        out, after = [], None
+        while True:
+            page = self.api("GET", "/guilds/%s/members?limit=1000" % self.guild + ("&after=" + after if after else ""))
+            out += page
+            if len(page) < 1000:
+                return out
+            after = page[-1]["user"]["id"]
+
+    def reminder_text(self, n):
+        link = "https://discord.com/channels/%s/%s" % (self.guild, self.chan[VERIFY_CH])
+        first = ("Здравей! 👋 Добре дошъл/дошла в USYC Общност. За да виждаш каналите на сървъра, "
+                 "напиши името си на латиница в канала #верификация (например: Ivan Petrov). "
+                 "Отнема по-малко от минута.")
+        texts = {
+            1: first,
+            2: "Напомняне: още не си минал/минала верификацията в USYC Общност. Напиши името си на латиница в #верификация и ще виждаш всички канали.",
+            3: "Последно напомняне от USYC Общност: за да получиш достъп до сървъра, напиши името си на латиница в #верификация.",
+        }
+        return texts[n] + "\n" + link + "\n(Автоматично съобщение от бота. Няма нужда да отговаряш тук.)"
+
+    def remind(self):
+        now_t = time.time()
+        if now_t < self.next_remind:
+            return
+        self.next_remind = now_t + REMIND_EVERY
+        try:
+            people = self.members()
+        except DiscordError as err:
+            self.next_remind = now_t + 3600
+            if "members" not in self.warned:
+                self.warned.add("members")
+                self.log("⚠️ Не мога да чета списъка с членове (напомняния). Включете „Server Members Intent“ "
+                         "в Discord Developer Portal -> Bot. %s" % clean(str(err), 150), ping=True)
+            return
+        have = {self.roles[n] for n in (MEMBER, MOD, NATIONAL, BRANCH_BOARD) if n in self.roles}
+        now = datetime.now(timezone.utc)
+        due = []
+        for m in people:
+            uid = m["user"]["id"]
+            if m["user"].get("bot") or uid in (self.owner, self.bot) or have & set(m.get("roles", [])):
+                continue
+            joined = parse_time(m["joined_at"])
+            n, last = self.reminded.get(uid, (0, None))
+            if n >= len(REMIND_AFTER) or now - joined < REMIND_AFTER[n]:
+                continue
+            if last and now - last < REMIND_GAP:
+                continue
+            due.append((joined, uid, n + 1))
+        sent = failed = 0
+        for _, uid, n in sorted(due)[:REMIND_BATCH]:
+            try:
+                dm = self.api("POST", "/users/@me/channels", {"recipient_id": uid})
+                say(self.api, dm["id"], self.reminder_text(n))
+                sent += 1
+            except DiscordError:
+                failed += 1          # затворени лични съобщения: няма да опитваме същото пак
+            say(self.api, self.chan[LOG_CH], "remind|%s|%d" % (uid, n))
+            self.reminded[uid] = (n, now)
+        if sent or failed:
+            self.log("📨 Напомняния за верификация: изпратени %d, неуспешни (затворени лични съобщения) %d. "
+                     "Чакат още: %d." % (sent, failed, max(0, len(due) - sent - failed)))
+
     def loop(self, seconds, interval=20):
         """Работи в продължение на `seconds`, като проверява на всеки `interval` секунди."""
         deadline, fails = time.time() + seconds, 0
@@ -364,6 +447,10 @@ class Verifier:
                     pass
         self.handle_approvals()
         self.cleanup()
+        try:
+            self.remind()
+        except DiscordError as err:
+            print("Напомняния: грешка", err)
         print("Обработени имена: %d" % len(queue))
 
 
