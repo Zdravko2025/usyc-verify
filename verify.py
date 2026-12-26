@@ -435,7 +435,10 @@ def setup(api, guild):
     # верификация
     start = category("Начало")
     old = next((c for c in chans if c["name"] == VERIFY_CH and c["type"] == TEXT), None)  # може вече да е преместен
-    vid = old["id"] if old else ensure(VERIFY_CH, TEXT, {"@everyone": [VIEW | SEND, READ_HISTORY], MEMBER: [0, VIEW]}, start)
+    vid = old["id"] if old else ensure(VERIFY_CH, TEXT, {"@everyone": [VIEW | SEND | READ_HISTORY, 0], MEMBER: [0, VIEW]}, start)
+    # правата на @everyone: да вижда канала, да пише и да чете историята (приветствието)
+    api("PUT", "/channels/%s/permissions/%s" % (vid, guild),
+        {"type": 0, "allow": str(VIEW | SEND | READ_HISTORY), "deny": "0"})
     # най-отгоре в списъка, извън категориите, за да се вижда първо
     api("PATCH", "/channels/%s" % vid, {"parent_id": None, "position": 0})
     # закачено приветствено съобщение

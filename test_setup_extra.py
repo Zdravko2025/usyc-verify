@@ -20,6 +20,7 @@ class Fake:
         if method == "PATCH" and path.startswith("/channels/"):
             c = next(c for c in self.chans if c["id"] == path.split("/")[2])
             c.update(body); return c
+        if method == "PUT" and "/permissions/" in path: return None
         if path == "/users/@me": return {"id": "bot1"}
         if path.startswith("/channels/") and "/messages?" in path and method == "GET":
             return [m for m in self.msgs if m["cid"] == path.split("/")[2]]
@@ -45,6 +46,8 @@ class T(unittest.TestCase):
         self.assertIn("латиница", d.msgs[0]["content"])
         every = next(o for o in ver["ow"] if o["id"] == "1")
         self.assertEqual(int(every["allow"]) & v.SEND, v.SEND)
+        self.assertEqual(int(every["allow"]) & v.READ_HISTORY, v.READ_HISTORY)
+        self.assertEqual(int(every["deny"]) & v.READ_HISTORY, 0)
         # одобренията са скрити за всички
         ap = next(c for c in d.chans if c["name"] == "одобрения")
         self.assertEqual(int(next(o for o in ap["ow"] if o["id"] == "1")["deny"]) & v.VIEW, v.VIEW)
