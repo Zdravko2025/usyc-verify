@@ -91,7 +91,7 @@ class T(unittest.TestCase):
 
     def member(self, uid, hours_ago, roles=(), bot=False):
         joined = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
-        self.d.guild_members.append({"user": {"id": uid, "bot": bot}, "roles": list(roles),
+        self.d.guild_members.append({"user": {"id": uid, "bot": bot, "username": "user" + uid, "global_name": "Име " + uid}, "roles": list(roles),
                                      "joined_at": joined.isoformat()})
 
     def dms(self, uid):
@@ -110,7 +110,7 @@ class T(unittest.TestCase):
         for uid in ("101", "102", "103", "9"):
             self.assertEqual(self.dms(uid), [], uid)
         log = [m["content"] for m in self.d.msgs[self.d.chan[v.LOG_CH]]]
-        self.assertIn("remind|100|1", log)
+        self.assertTrue(any(c.startswith("remind|100|1|<@100> Име 100 (@user100)") for c in log))
         # ново пускане след пренос на часовника: още не е време за 2-рото
         self.v.next_remind = 0; self.v.run()
         self.assertEqual(len(self.dms("100")), 1)
@@ -122,7 +122,7 @@ class T(unittest.TestCase):
         old["timestamp"] = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
         self.run_v()
         self.assertEqual(len(self.dms("100")), 1)
-        self.assertIn("remind|100|2", [m["content"] for m in self.d.msgs[ch]])
+        self.assertTrue(any(m["content"].startswith("remind|100|2|") for m in self.d.msgs[ch]))
         # 12 ч не са минали -> няма трето веднага
         self.v.next_remind = 0; self.v.run()
         self.assertEqual(len(self.dms("100")), 1)
@@ -138,7 +138,7 @@ class T(unittest.TestCase):
         sent = sum(len(self.dms(str(200 + i))) for i in range(8))
         log = [m["content"] for m in self.d.msgs[self.d.chan[v.LOG_CH]]]
         self.assertEqual(sent, v.REMIND_BATCH - 1)                  # 5 опита, 1 неуспешен
-        self.assertIn("remind|200|1", log)                          # не се опитва пак
+        self.assertTrue(any(c.startswith("remind|200|1|") and "ЛС затворени" in c for c in log))                          # не се опитва пак
         self.assertEqual(len([c for c in log if c.startswith("remind|")]), v.REMIND_BATCH)
 
     def test_welcome_restored_once(self):

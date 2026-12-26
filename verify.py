@@ -200,7 +200,7 @@ class Verifier:
                 self.claims[key] = uid
             elif msg["content"].startswith("remind|"):
                 parts = msg["content"].split("|")
-                if len(parts) == 3 and parts[2].isdigit():
+                if len(parts) >= 3 and parts[2].isdigit():
                     when = parse_time(msg["timestamp"])
                     old = self.reminded.get(parts[1])
                     if not old or int(parts[2]) > old[0]:
@@ -392,16 +392,23 @@ class Verifier:
                 continue
             if last and now - last < REMIND_GAP:
                 continue
-            due.append((joined, uid, n + 1))
+            due.append((joined, uid, n + 1, m))
         sent = failed = 0
-        for _, uid, n in sorted(due)[:REMIND_BATCH]:
+        for _, uid, n, m in sorted(due, key=lambda d: d[0])[:REMIND_BATCH]:
+            ok = True
             try:
                 dm = self.api("POST", "/users/@me/channels", {"recipient_id": uid})
                 say(self.api, dm["id"], self.reminder_text(n))
                 sent += 1
             except DiscordError:
+                ok = False
                 failed += 1          # затворени лични съобщения: няма да опитваме същото пак
-            say(self.api, self.chan[LOG_CH], "remind|%s|%d" % (uid, n))
+            u = m["user"]
+            shown = clean(m.get("nick") or u.get("global_name") or "", 60)
+            name = clean(u.get("username", ""), 40)
+            who = "%s (@%s)" % (shown, name) if shown else "@%s" % name
+            say(self.api, self.chan[LOG_CH], "remind|%s|%d|<@%s> %s%s" % (
+                uid, n, uid, who, "" if ok else " — ЛС затворени"))
             self.reminded[uid] = (n, now)
         if sent or failed:
             self.log("📨 Напомняния за верификация: изпратени %d, неуспешни (затворени лични съобщения) %d. "
