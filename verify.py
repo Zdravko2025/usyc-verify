@@ -309,7 +309,7 @@ class Verifier:
         """Маха стари отговори на бота от #верификация."""
         limit = datetime.now(timezone.utc) - timedelta(hours=24)
         for msg in history(self.api, self.chan[VERIFY_CH], 100):
-            if msg["author"]["id"] != self.bot:
+            if msg["author"]["id"] != self.bot or msg.get("pinned"):
                 continue
             made = datetime.fromisoformat(msg["timestamp"].replace("Z", "+00:00"))
             if made < limit:
@@ -342,6 +342,25 @@ class Verifier:
 
 
 # ---------------------------------------------------------------- setup
+
+WELCOME = (
+    "👋 **Добре дошъл/дошла в USYC Общност!**\n\n"
+    "Този канал служи, за да получиш достъп до сървъра.\n\n"
+    "**Какво да направиш:**\n"
+    "1️⃣ Напиши в чата **името си на латиница**, както си член в USYC "
+    "(име и фамилия, например: `Ivan Petrov`).\n"
+    "2️⃣ В рамките на 5–10 минути ботът ще ти даде ролите автоматично "
+    "(Участник, твоят клон и отдел) и ще ти отговори тук.\n"
+    "3️⃣ След това този канал изчезва от списъка ти и виждаш всички канали на общността.\n\n"
+    "**Важно:**\n"
+    "• Името се изписва с латински букви. С кирилица ботът няма да те разпознае.\n"
+    "• Съобщението ти се изтрива автоматично, за да не се вижда името ти от останалите.\n"
+    "• Едно име може да се свърже само с един профил.\n"
+    "• Ролите „Национален борд“ и „Борд на клон“ се потвърждават ръчно от модератор.\n"
+    "• Не те намираме в списъка? Пиши на някой модератор или в #въпроси-и-помощ.\n\n"
+    "_Ботът не пази нищо друго, освен връзката между името и твоя Discord профил._"
+)
+
 
 def overwrites(rules, roles):
     return [{"id": roles[n], "type": 0, "allow": str(a), "deny": str(d)} for n, (a, d) in rules.items() if n in roles]
@@ -396,7 +415,16 @@ def setup(api, guild):
         ensure("съветници", TEXT, only("Отдел Съветници", NATIONAL), dept)
     # верификация
     start = category("Начало")
-    ensure(VERIFY_CH, TEXT, {"@everyone": [VIEW | SEND, READ_HISTORY], MEMBER: [0, VIEW]}, start)
+    old = next((c for c in chans if c["name"] == VERIFY_CH and c["type"] == TEXT), None)  # може вече да е преместен
+    vid = old["id"] if old else ensure(VERIFY_CH, TEXT, {"@everyone": [VIEW | SEND, READ_HISTORY], MEMBER: [0, VIEW]}, start)
+    # най-отгоре в списъка, извън категориите, за да се вижда първо
+    api("PATCH", "/channels/%s" % vid, {"parent_id": None, "position": 0})
+    # закачено приветствено съобщение
+    me = api("GET", "/users/@me")["id"]
+    if not any(m["author"]["id"] == me and m.get("pinned") for m in history(api, vid, 100)):
+        msg = api("POST", "/channels/%s/messages" % vid, {"content": WELCOME, "allowed_mentions": {"parse": []}})
+        api("PUT", "/channels/%s/pins/%s" % (vid, msg["id"]))
+        print("закачено приветствено съобщение")
     admin = category("Управление")
     ensure(APPROVE_CH, TEXT, only(NATIONAL, MOD), admin)
     ensure(LOG_CH, TEXT, only(NATIONAL, MOD), admin)
